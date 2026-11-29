@@ -8,7 +8,7 @@ export function handleClear(): CommandResult {
 }
 
 export function handleWhoami(): CommandResult {
-  return out('visitor') // TODO: Save contact us information in local storage and check and display that here
+  return out('visitor')
 }
 
 export function handleDate(args: string[]): CommandResult {
@@ -19,6 +19,231 @@ export function handleDate(args: string[]): CommandResult {
       ? now.toUTCString()
       : now.toLocaleString('en-US', { timeZoneName: 'short' }),
   )
+}
+
+const LS_DOTFILES = [
+  '-rw-------  403B  .env (nice try)',
+  '-rw-------  666B  .secrets_do_not_commit',
+  '-rw-r--r--   42B  .vim_how_to_exit',
+  '-rw-r--r--  1.2G  .unpushed_stashes',
+]
+
+const LS_ENTRIES = [
+  'drwxr-xr-x  4.2T  node_modules/',
+  'drwxr-xr-x  128K  unfinished_side_projects/',
+  '-rw-r--r--  159B  AGENTS.md',
+  '-rw-r--r--  4.2K  README_definitely_not_boilerplate.md',
+  '-rw-r--r--    0B  bug_free_code.ts',
+  '-rw-r--r--  999M  coffee_supply.log',
+  '-rwxr-xr-x   42B  ship_on_friday.sh',
+]
+
+const NODE_MODULES_ENTRIES = [
+  'drwxr-xr-x   12K  left-pad/',
+  'drwxr-xr-x    8K  is-odd/',
+  'drwxr-xr-x    8K  is-even/',
+  'drwxr-xr-x   16K  is-thirteen/',
+  'drwxr-xr-x    4K  is-number/',
+  "... and 847,291 more (please don't)",
+]
+
+const UNFINISHED_PROJECTS_ENTRIES = [
+  'drwxr-xr-x  142K  easy-sports-data/',
+  'drwxr-xr-x  210K  my-finance-pal/',
+  'drwxr-xr-x   12K  test2/',
+  'drwxr-xr-x  260K  ventro/',
+  'drwxr-xr-x  156K  PrepNest/',
+  'drwxr-xr-x    4K  asdf/',
+  'drwxr-xr-x  118K  spotifired/',
+  'drwxr-xr-x   64K  too-long-didnt-watch/',
+  'drwxr-xr-x   92K  equify/',
+  'drwxr-xr-x   16K  untitled-3/',
+  'drwxr-xr-x   48K  foldcounter/',
+  'drwxr-xr-x  132K  imageflow/',
+  'drwxr-xr-x   54K  form-ui-package/',
+  'drwxr-xr-x  108K  mac_file_sharer/',
+  'drwxr-xr-x   24K  temp-do-not-delete/',
+  'drwxr-xr-x   16K  what-even-is-this/',
+  'drwxr-xr-x    8K  why-did-i-start-this/',
+  'drwxr-xr-x    4K  idek-anymore/',
+]
+
+function normalizePathArg(raw: string): string {
+  return raw.replace(/^\.\//, '').replace(/\/+$/, '')
+}
+
+export async function handleLs(
+  args: string[],
+  _state?: unknown,
+  append?: AppendLine,
+): Promise<CommandResult> {
+  const showAll = args.some(
+    a => a === '--all' || (a.startsWith('-') && !a.startsWith('--') && a.includes('a')),
+  )
+  const rawTarget = args.find(a => !a.startsWith('-'))
+
+  if (!rawTarget || rawTarget === '.' || rawTarget === './') {
+    return out(...(showAll ? [...LS_DOTFILES, ...LS_ENTRIES] : LS_ENTRIES))
+  }
+
+  const target = normalizePathArg(rawTarget)
+
+  if (target === 'node_modules') {
+    return out(...NODE_MODULES_ENTRIES)
+  }
+
+  if (target === 'unfinished_side_projects') {
+    const oomError =
+      'FATAL ERROR: JavaScript heap out of memory — too many unfinished side projects'
+    if (!append) {
+      return {
+        lines: [
+          ...UNFINISHED_PROJECTS_ENTRIES.map(content => ({ type: 'output' as const, content })),
+          { type: 'error' as const, content: oomError },
+        ],
+      }
+    }
+    for (const entry of UNFINISHED_PROJECTS_ENTRIES) {
+      append('output', entry)
+      await new Promise(resolve => setTimeout(resolve, 45))
+    }
+    return { lines: [{ type: 'error', content: oomError }] }
+  }
+
+  const singleMatch = [...LS_DOTFILES, ...LS_ENTRIES].find(line => {
+    const name = line.slice(18).split(' ')[0].replace(/\/$/, '')
+    return name === target
+  })
+  if (singleMatch) {
+    return out(singleMatch)
+  }
+
+  return err(`ls: cannot access '${rawTarget}': No such file or directory`)
+}
+
+export const CAT_VISIBLE_FILES = [
+  'AGENTS.md',
+  'README_definitely_not_boilerplate.md',
+  'bug_free_code.ts',
+  'coffee_supply.log',
+  'ship_on_friday.sh',
+] as const
+
+export const CAT_DOTFILES = [
+  '.env',
+  '.secrets_do_not_commit',
+  '.vim_how_to_exit',
+  '.unpushed_stashes',
+] as const
+
+const FAKE_DIRS = new Set(['node_modules', 'unfinished_side_projects'])
+
+const FAKE_FILES: Record<string, () => CommandResult> = {
+  'agents.md': () =>
+    out(
+      '# AGENTS.md',
+      '',
+      '- Make no mistakes.',
+      '- Do not write bugs.',
+      '- Never hallucinate.',
+      '- Get it right on the first try.',
+      '- Do not break anything.',
+      '- Simply write good code.',
+    ),
+  'readme_definitely_not_boilerplate.md': () =>
+    out(
+      '# Personal Portfolio',
+      '',
+      'Definitely written 100% from scratch and not created with create-next-app.',
+      'Please do not run git log --reverse.',
+    ),
+  'bug_free_code.ts': () => ({
+    lines: [{ type: 'system', content: '(empty — 0 bytes)' }],
+  }),
+  'coffee_supply.log': () =>
+    out(
+      '[08:02:11] INFO  Brewing first cup of the day',
+      '[11:47:03] WARN  Caffeine reserves at 30%',
+      '[14:15:44] WARN  Running on iced latte fumes',
+      '[16:59:59] CRIT  Supply critically low — run `coffee` immediately',
+    ),
+  'ship_on_friday.sh': () =>
+    out(
+      '#!/usr/bin/env bash',
+      '# TODO: make sure pagerduty is muted first',
+      'git push origin main --force',
+    ),
+  '.env': () => err('cat: .env: Permission denied (nice try)'),
+  '.secrets_do_not_commit': () =>
+    err('cat: .secrets_do_not_commit: Permission denied (seriously, stop snooping)'),
+  '.vim_how_to_exit': () =>
+    out(
+      '1. Press Esc (mash it 4 or 5 times just to be sure)',
+      '2. Type :q! and hit Enter',
+      '3. If that fails, close the browser tab and buy a new laptop',
+    ),
+  '.unpushed_stashes': () =>
+    out(
+      'stash@{0}: WIP on new: quick fix before lunch (4 months ago)',
+      'stash@{1}: WIP on main: DO NOT DELETE THIS ONE',
+      'stash@{2}: WIP on feat/redesign: temp test (do not commit)',
+      '... 41 more stashes',
+    ),
+}
+
+export function handleCat(args: string[]): CommandResult {
+  const rawTarget = args[0]
+  if (!rawTarget) {
+    return err('cat: missing file operand')
+  }
+
+  const target = normalizePathArg(rawTarget).toLowerCase()
+  if (FAKE_DIRS.has(target)) {
+    return err(`cat: ${rawTarget}: Is a directory`)
+  }
+
+  const reader = FAKE_FILES[target]
+  if (reader) {
+    return reader()
+  }
+
+  return err(`cat: ${rawTarget}: No such file or directory`)
+}
+
+export function handleShipOnFriday(): CommandResult {
+  const isFriday = new Date().getDay() === 5
+  if (isFriday) {
+    return {
+      lines: [
+        { type: 'output', content: 'Checking calendar... IT IS LITERALLY FRIDAY.' },
+        {
+          type: 'error',
+          content: 'ABORTED: Step away from the keyboard and enjoy your weekend.',
+        },
+      ],
+    }
+  }
+  return {
+    lines: [
+      { type: 'output', content: 'Deploying to production...' },
+      {
+        type: 'error',
+        content: 'ABORTED: nice try. Even on a weekday, we do not run ./ship_on_friday.sh.',
+      },
+    ],
+  }
+}
+
+export function handleSh(args: string[]): CommandResult {
+  const rawTarget = args[0]
+  if (!rawTarget) {
+    return err('sh: missing script operand')
+  }
+  const target = normalizePathArg(rawTarget).toLowerCase()
+  if (target === 'ship_on_friday.sh') {
+    return handleShipOnFriday()
+  }
+  return err(`sh: ${rawTarget}: Permission denied`)
 }
 
 export function handleSudo(): CommandResult {

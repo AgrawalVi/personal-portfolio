@@ -1,24 +1,47 @@
 'use client'
 
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { useRouter } from 'next/navigation'
-import { useGame } from '@/contexts/game-context'
-import { AnimatePresence, motion, Transition } from 'motion/react'
+import { AnimatePresence, motion, type Transition } from 'motion/react'
 
-import type { GameId } from '@/types/games'
-import type { TerminalLine } from '@/types/terminal'
+import { useGame } from '@/contexts/game-context'
+import { TerminalActionProvider } from '@/contexts/terminal-action-context'
+import { TOUCH_QUICK_COMMANDS } from '@/constants/terminal'
+import { useTerminal } from '@/hooks/use-terminal'
+import {
+  focusInputWithoutViewportPan,
+  matchesTouchMode,
+  useLockBodyScroll,
+  usePhoneMode,
+  usePreventOverlayTouchScroll,
+  useTouchMode,
+  useVisualViewport,
+} from '@/hooks/use-touch-terminal'
 import { COMMANDS } from '@/lib/terminal/commands'
-import { makeGamesCommand } from '@/lib/terminal/game-commands'
+import {
+  GAMES_DESKTOP_ONLY_MESSAGE,
+  makeGamesCommand,
+} from '@/lib/terminal/game-commands'
 import {
   makeNavigateCommand,
   makeRouteCommand,
 } from '@/lib/terminal/navigate-command'
-import { useTerminal } from '@/hooks/use-terminal'
-import { Card } from '@/components/ui/card'
+import { cn } from '@/lib/utils'
 import { GamePanel } from '@/components/games/game-panel'
+import { Card } from '@/components/ui/card'
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogTitle,
+} from '@/components/ui/dialog'
+
+import type { GameId } from '@/types/games'
+import type { TerminalLine } from '@/types/terminal'
 
 import { TerminalTitleBar } from './chrome/terminal-title-bar'
 import { TerminalStream } from './stream/terminal-stream'
+import { TouchTerminalDock } from './touch-terminal-dock'
 
 const SPRING = {
   type: 'spring',
@@ -26,29 +49,74 @@ const SPRING = {
   damping: 45,
 } as const satisfies Transition
 
+const IDLE_HINT_DELAY_MS = 5_000
+
 interface TerminalWidgetProps {
   initialLines?: Omit<TerminalLine, 'id'>[]
 }
 
-export function TerminalWidget({ initialLines }: TerminalWidgetProps = {}) {
+export function TerminalWidget(props: TerminalWidgetProps = {}) {
+  const isPhoneMode = usePhoneMode()
+  if (isPhoneMode) return null
+  return <TerminalWidgetInner {...props} />
+}
+
+function TerminalWidgetInner({ initialLines }: TerminalWidgetProps = {}) {
   const {
     lines,
     input,
     isLoading,
     history,
+    suggestions,
+    canHistoryPrev,
+    canHistoryNext,
+    setInput,
+    submitCommand,
+    cancelInput,
+    clearTerminal,
+    historyPrev,
+    historyNext,
+    triggerTabComplete,
     handleInputChange,
     handleKeyDown,
     outputRef,
     appendLine,
   } = useTerminal(initialLines)
-  const showHint = !input && !isLoading && history.length === 0
   const { activeGame, lastScore, launchGame } = useGame()
   const router = useRouter()
+  const isTouchMode = useTouchMode()
   const inputRef = useRef<HTMLInputElement | null>(null)
+  const fullscreenContainerRef = useRef<HTMLDivElement | null>(null)
   const [isFocused, setIsFocused] = useState(false)
+  const [idleHintActive, setIdleHintActive] = useState(false)
+  const [isFullscreen, setIsFullscreen] = useState(false)
+
+  const showFullscreen = isFullscreen && !activeGame
+  const viewport = useVisualViewport(showFullscreen)
+
+  const canReplayHint =
+    !input &&
+    !isLoading &&
+    !activeGame &&
+    lines.length === 0 &&
+    history.length > 0
+  const showHint =
+    (!input && !isLoading && history.length === 0) ||
+    (canReplayHint && idleHintActive)
 
   useEffect(() => {
-    COMMANDS['games'] = makeGamesCommand(launchGame)
+    if (!canReplayHint) return
+    const timer = setTimeout(() => setIdleHintActive(true), IDLE_HINT_DELAY_MS)
+    return () => {
+      clearTimeout(timer)
+      setIdleHintActive(false)
+    }
+  }, [canReplayHint])
+
+  useEffect(() => {
+    COMMANDS['games'] = makeGamesCommand(launchGame, {
+      hiddenFromHelp: isTouchMode,
+    })
     COMMANDS['navigate'] = makeNavigateCommand(router)
     COMMANDS['experience'] = makeRouteCommand(
       router,
@@ -62,7 +130,7 @@ export function TerminalWidget({ initialLines }: TerminalWidgetProps = {}) {
     )
     COMMANDS['blog'] = makeRouteCommand(router, '/blog', 'Read the blog')
     COMMANDS['home'] = makeRouteCommand(router, '/', 'Go to home')
-  }, [launchGame, router])
+  }, [launchGame, router, isTouchMode])
 
   useEffect(() => {
     if (lastScore) {
@@ -73,9 +141,27 @@ export function TerminalWidget({ initialLines }: TerminalWidgetProps = {}) {
     }
   }, [lastScore]) // eslint-disable-line react-hooks/exhaustive-deps
 
+  // Auto-focus only on desktop (never randomly summon the software keyboard on touch devices)
   useEffect(() => {
-    if (!activeGame) inputRef.current?.focus()
-  }, [lines, activeGame])
+    if (!activeGame && !isTouchMode) {
+      inputRef.current?.focus()
+    }
+  }, [lines, activeGame, isTouchMode])
+
+  // Lock background page scroll and prevent visualViewport touch-pan while fullscreen is open
+  useLockBodyScroll(showFullscreen)
+  usePreventOverlayTouchScroll(showFullscreen, fullscreenContainerRef)
+
+  // Keep latest output scrolled into view when toggling fullscreen or virtual keyboard
+  useEffect(() => {
+    if (!showFullscreen) return
+    const raf = requestAnimationFrame(() => {
+      if (outputRef.current) {
+        outputRef.current.scrollTop = outputRef.current.scrollHeight
+      }
+    })
+    return () => cancelAnimationFrame(raf)
+  }, [showFullscreen, viewport.height, outputRef])
 
   useEffect(() => {
     function onFocusEvent() {
@@ -91,63 +177,188 @@ export function TerminalWidget({ initialLines }: TerminalWidgetProps = {}) {
     sessionStorage.removeItem('pendingGame')
     const valid: GameId[] = ['snake', 'space-invaders']
     if (!valid.includes(pending as GameId)) return
-    // Read viewport directly: a state hook is false until its effect runs,
-    // and pendingGame is already consumed above.
-    if (window.matchMedia('(max-width: 767px)').matches) {
-      appendLine(
-        'error',
-        'Games require keyboard controls. Open this site on a desktop browser to play.',
-      )
+    // Read media query directly: pendingGame is already consumed above.
+    if (matchesTouchMode()) {
+      appendLine('error', GAMES_DESKTOP_ONLY_MESSAGE)
       return
     }
     launchGame(pending as GameId)
   }, [launchGame, appendLine])
 
+  const selectCommand = useCallback(
+    (command: string, options?: { prefillOnly?: boolean }) => {
+      if (options?.prefillOnly) {
+        setInput(command)
+        focusInputWithoutViewportPan(inputRef.current, showFullscreen)
+        return
+      }
+      submitCommand(command)
+    },
+    [setInput, submitCommand, showFullscreen],
+  )
+
+  const exitFullscreen = useCallback(() => {
+    inputRef.current?.blur()
+    setIsFullscreen(false)
+  }, [])
+
+  const toggleFullscreen = useCallback(() => {
+    if (isFullscreen) {
+      inputRef.current?.blur()
+    }
+    setIsFullscreen((prev) => !prev)
+  }, [isFullscreen])
+
+  const terminalInner = (
+    <TerminalActionProvider value={{ selectCommand }}>
+      <TerminalTitleBar
+        isFullscreen={showFullscreen}
+        showFullscreenToggle={isTouchMode}
+        onToggleFullscreen={toggleFullscreen}
+      />
+      <TerminalStream
+        lines={lines}
+        input={input}
+        isLoading={isLoading}
+        isFocused={isFocused}
+        showHint={showHint}
+        hideCurrentLine={isTouchMode}
+        outputRef={outputRef}
+      />
+      {isTouchMode && (
+        <TouchTerminalDock
+          input={input}
+          isLoading={isLoading}
+          disabled={!!activeGame}
+          showHint={showHint}
+          inputRef={inputRef}
+          suggestions={suggestions}
+          quickCommands={TOUCH_QUICK_COMMANDS}
+          canHistoryPrev={canHistoryPrev}
+          canHistoryNext={canHistoryNext}
+          hasLines={lines.length > 0}
+          safeAreaBottom={showFullscreen && !viewport.isKeyboardOpen}
+          preventFocusScroll={showFullscreen}
+          onInputChange={handleInputChange}
+          onKeyDown={handleKeyDown}
+          onFocus={() => setIsFocused(true)}
+          onBlur={() => setIsFocused(false)}
+          onSubmit={submitCommand}
+          onSetInput={setInput}
+          onTabComplete={triggerTabComplete}
+          onHistoryPrev={historyPrev}
+          onHistoryNext={historyNext}
+          onCancel={cancelInput}
+          onClear={clearTerminal}
+        />
+      )}
+    </TerminalActionProvider>
+  )
+
+  const inlineHeightClass = isTouchMode
+    ? 'h-[390px] sm:h-[440px]'
+    : 'h-[400px]'
+
   return (
     <>
-      {/* In-flow slot: terminal when idle, spacer when game is active */}
-      {activeGame ? (
-        <div className="h-[400px]" />
+      <p className="text-xs text-muted-foreground font-(family-name:--font-jetbrains-mono) mb-3 sm:mb-4">
+        {isTouchMode ? (
+          <>
+            Type <span className="text-foreground">help</span> or tap a command
+            to explore.
+          </>
+        ) : (
+          <>
+            Type <span className="text-foreground">help</span> to explore.
+          </>
+        )}
+      </p>
+
+      {/* In-flow slot: terminal when idle & inline, spacer when game or fullscreen is active */}
+      {activeGame || showFullscreen ? (
+        <div className={inlineHeightClass} />
       ) : (
         <motion.div
           layoutId="terminal-card"
           transition={SPRING}
-          className="h-[400px]"
+          className={inlineHeightClass}
         >
           <Card
-            className="flex flex-col shadow-none border-border overflow-hidden cursor-text h-full"
-            onClick={() => inputRef.current?.focus()}
+            className={cn(
+              'flex flex-col shadow-none border-border overflow-hidden h-full py-0 gap-0',
+              !isTouchMode && 'cursor-text',
+            )}
+            onClick={() => {
+              if (!isTouchMode) inputRef.current?.focus()
+            }}
           >
-            <TerminalTitleBar />
-            <TerminalStream
-              lines={lines}
-              input={input}
-              isLoading={isLoading}
-              isFocused={isFocused}
-              showHint={showHint}
-              outputRef={outputRef}
-            />
+            {terminalInner}
           </Card>
         </motion.div>
       )}
 
-      {/* Mobile: visible prompt input. Desktop (md+): sr-only, focus driven by Card click. */}
-      <input
-        ref={inputRef}
-        value={input}
-        onChange={handleInputChange}
-        onKeyDown={handleKeyDown}
-        disabled={isLoading || !!activeGame}
-        onFocus={() => setIsFocused(true)}
-        onBlur={() => setIsFocused(false)}
-        autoComplete="off"
-        autoCorrect="off"
-        autoCapitalize="off"
-        spellCheck={false}
-        aria-label="Terminal input"
-        placeholder="Type a command…"
-        className="mt-3 block w-full rounded-md border border-border bg-muted/40 px-3 py-2 font-(family-name:--font-jetbrains-mono) text-sm outline-none placeholder:text-muted-foreground focus-visible:ring-1 focus-visible:ring-ring disabled:opacity-60 md:sr-only"
-      />
+      {/* Desktop-only sr-only input driven by Card click; touch devices use the integrated TouchTerminalDock */}
+      {!isTouchMode && (
+        <input
+          ref={inputRef}
+          value={input}
+          onChange={handleInputChange}
+          onKeyDown={handleKeyDown}
+          disabled={isLoading || !!activeGame}
+          onFocus={() => setIsFocused(true)}
+          onBlur={() => setIsFocused(false)}
+          autoComplete="off"
+          autoCorrect="off"
+          autoCapitalize="off"
+          spellCheck={false}
+          aria-label="Terminal input"
+          className="sr-only"
+        />
+      )}
+
+      {/* Fullscreen touch/tablet terminal dialog — synced to visualViewport so keyboard never obscures input */}
+      <AnimatePresence>
+        {showFullscreen && (
+          <motion.div
+            key="terminal-fullscreen-backdrop"
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.18 }}
+            onClick={exitFullscreen}
+            className="fixed inset-0 z-40 bg-background/80 backdrop-blur-sm"
+          />
+        )}
+      </AnimatePresence>
+
+      <Dialog
+        open={showFullscreen}
+        modal={false}
+        onOpenChange={(nextOpen) => {
+          if (!nextOpen) exitFullscreen()
+        }}
+      >
+        <DialogContent
+          ref={fullscreenContainerRef}
+          showCloseButton={false}
+          onOpenAutoFocus={(e) => e.preventDefault()}
+          onInteractOutside={(e) => e.preventDefault()}
+          style={
+            viewport.height !== null
+              ? { top: viewport.offsetTop, height: viewport.height }
+              : undefined
+          }
+          className="fixed inset-x-0 top-0 left-0 translate-x-0 translate-y-0 h-dvh w-full max-w-none sm:max-w-none rounded-none border-0 ring-0 bg-transparent p-0 md:p-6 shadow-none flex flex-col gap-0 pointer-events-none motion-safe:transition-[height] motion-safe:duration-200 motion-safe:ease-[cubic-bezier(0.32,0.72,0,1)]"
+        >
+          <DialogTitle className="sr-only">Interactive terminal</DialogTitle>
+          <DialogDescription className="sr-only">
+            Fullscreen interactive portfolio terminal
+          </DialogDescription>
+          <Card className="pointer-events-auto w-full h-full md:max-w-3xl md:mx-auto flex flex-col shadow-2xl border-0 md:border md:border-border rounded-none md:rounded-xl overflow-hidden py-0 gap-0 pt-[env(safe-area-inset-top)] md:pt-0 bg-card">
+            {terminalInner}
+          </Card>
+        </DialogContent>
+      </Dialog>
 
       <AnimatePresence>
         {activeGame && (
@@ -166,7 +377,7 @@ export function TerminalWidget({ initialLines }: TerminalWidgetProps = {}) {
                 transition={SPRING}
                 className="w-full max-w-3xl px-4 h-[480px] pointer-events-auto"
               >
-                <Card className="flex flex-col shadow-none border-border overflow-hidden h-full">
+                <Card className="flex flex-col shadow-none border-border overflow-hidden h-full py-0 gap-0">
                   <TerminalTitleBar />
                   <GamePanel />
                 </Card>

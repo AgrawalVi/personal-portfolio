@@ -4,11 +4,10 @@ import { TerminalWidget } from '../terminal/terminal-widget'
 
 export function TerminalSection() {
   return (
-    <GameProvider>
-      <p className="text-xs text-muted-foreground font-(family-name:--font-jetbrains-mono) mb-4">
-        Type <span className="text-foreground">help</span> to explore.
-      </p>
-      <TerminalWidget />
-    </GameProvider>
+    <div className="phone-hidden">
+      <GameProvider>
+        <TerminalWidget />
+      </GameProvider>
+    </div>
   )
 }

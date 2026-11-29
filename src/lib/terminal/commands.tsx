@@ -6,6 +6,7 @@ import {
   Dim,
   HelpRow,
   Indent,
+  KV,
   Muted,
   Stack,
 } from '@/components/terminal/rich'
@@ -18,19 +19,104 @@ import {
   handleWeather,
 } from './async-commands'
 import {
+  CAT_DOTFILES,
+  CAT_VISIBLE_FILES,
+  handleCat,
   handleClear,
   handleCoffee,
   handleDate,
   handleExit,
   handleHack,
   handleHello,
+  handleLs,
   handleMatrix,
   handlePing,
   handleRm,
+  handleSh,
+  handleShipOnFriday,
   handleSudo,
   handleUname,
   handleWhoami,
 } from './static-commands'
+
+interface SocialLink {
+  label: string
+  display: string
+  href: string
+  external: boolean
+}
+
+const SOCIALS: Record<'github' | 'linkedin' | 'email', SocialLink> = {
+  github: {
+    label: 'GitHub',
+    display: 'https://github.com/AgrawalVi',
+    href: 'https://github.com/AgrawalVi',
+    external: true,
+  },
+  linkedin: {
+    label: 'LinkedIn',
+    display: 'https://linkedin.com/in/vishrut-agrawal',
+    href: 'https://linkedin.com/in/vishrut-agrawal',
+    external: true,
+  },
+  email: {
+    label: 'Email',
+    display: 'zvishrut@gmail.com',
+    href: 'mailto:zvishrut@gmail.com',
+    external: false,
+  },
+}
+
+function renderSocialLink(link: SocialLink) {
+  return (
+    <KV
+      label={link.label}
+      value={
+        <a
+          href={link.href}
+          target={link.external ? '_blank' : undefined}
+          rel={link.external ? 'noopener noreferrer' : undefined}
+          className="text-terminal-accent hover:underline underline-offset-4 break-all"
+        >
+          {link.display}
+        </a>
+      }
+    />
+  )
+}
+
+function renderCommandDetail(name: string, def: CommandDef) {
+  return (
+    <Stack>
+      <div>
+        <Cmd>{name}</Cmd>
+        {def.usage && (
+          <>
+            {' '}
+            <Arg>{def.usage}</Arg>
+          </>
+        )}
+        {def.type === 'async' && (
+          <>
+            {' '}
+            <Badge>async</Badge>
+          </>
+        )}
+      </div>
+      <Indent>
+        <Stack>
+          <Muted>{def.description}</Muted>
+          {def.details?.map((line, i) => (
+            <Dim key={i}>{line}</Dim>
+          ))}
+          {def.aliases?.length ? (
+            <Dim>aliases: {def.aliases.join(', ')}</Dim>
+          ) : null}
+        </Stack>
+      </Indent>
+    </Stack>
+  )
+}
 
 // ─── Registry ─────────────────────────────────────────────────────────────────
 
@@ -41,12 +127,13 @@ export const COMMANDS: Record<string, CommandDef> = {
     usage: '[command]',
     details: [
       'Lists all available commands with their usage.',
-      'Run `help <command>` for detailed info on a specific command.',
+      'Run help <command> for detailed info on a specific command.',
+      'Run help --verbose (or -v) to show detailed info for all commands.',
     ],
     type: 'sync',
     handler: (args): CommandResult => {
-      const flags = new Set(args.filter(a => a.startsWith('--')))
-      const positional = args.filter(a => !a.startsWith('--'))
+      const flags = new Set(args.filter(a => a.startsWith('-')))
+      const positional = args.filter(a => !a.startsWith('-'))
 
       // help <command> — detail view for a specific command
       if (positional[0]) {
@@ -66,66 +153,71 @@ export const COMMANDS: Record<string, CommandDef> = {
           lines: [
             {
               type: 'output',
-              content: (
-                <Stack>
-                  <div>
-                    <Cmd>{name}</Cmd>
-                    {def.usage && (
-                      <>
-                        {' '}
-                        <Arg>{def.usage}</Arg>
-                      </>
-                    )}
-                    {def.type === 'async' && (
-                      <>
-                        {' '}
-                        <Badge>async</Badge>
-                      </>
-                    )}
-                  </div>
-                  <Indent>
-                    <Stack>
-                      <Muted>{def.description}</Muted>
-                      {def.details?.map((line, i) => (
-                        <Dim key={i}>{line}</Dim>
-                      ))}
-                      {def.aliases?.length ? (
-                        <Dim>aliases: {def.aliases.join(', ')}</Dim>
-                      ) : null}
-                    </Stack>
-                  </Indent>
-                </Stack>
-              ),
+              content: renderCommandDetail(name, def),
             },
           ],
         }
       }
 
-      // help — list visible commands. --all also includes hidden ones.
       const showAll = flags.has('--all')
-      const lines = Object.entries(COMMANDS)
-        .filter(([, def]) => showAll || !def.hiddenFromHelp)
-        .map(([name, def]) => ({
-          type: 'output' as const,
-          content: (
-            <HelpRow
-              name={name}
-              usage={def.usage}
-              description={def.description}
-              isAsync={def.type === 'async'}
-              aliases={def.aliases}
-            />
-          ),
-        }))
-      return { lines }
+      const verbose = flags.has('--verbose') || flags.has('-v')
+      const entries = Object.entries(COMMANDS).filter(
+        ([, def]) => showAll || !def.hiddenFromHelp,
+      )
+
+      // help --verbose (or -v) — detail view for all matched commands
+      if (verbose) {
+        return {
+          lines: entries.map(([name, def]) => ({
+            type: 'output' as const,
+            content: <div className="py-1">{renderCommandDetail(name, def)}</div>,
+          })),
+        }
+      }
+
+      // help — list visible commands. --all also includes hidden ones.
+      return {
+        lines: [
+          ...entries.map(([name, def]) => ({
+            type: 'output' as const,
+            content: (
+              <HelpRow
+                name={name}
+                usage={def.usage}
+                description={def.description}
+                isAsync={def.type === 'async'}
+                aliases={def.aliases}
+              />
+            ),
+          })),
+          {
+            type: 'output' as const,
+            content: (
+              <Dim className="block pt-1">
+                type <Muted>help &lt;command&gt;</Muted> for details, or{' '}
+                <Muted>help --verbose</Muted> to show details for all
+              </Dim>
+            ),
+          },
+        ],
+      }
     },
-    complete: (args, partial) =>
-      args.length === 0
-        ? [
-            ...Object.keys(COMMANDS),
-            ...Object.values(COMMANDS).flatMap(d => d.aliases ?? []),
-          ].filter(n => n.startsWith(partial.toLowerCase()))
-        : [],
+    complete: (args, partial) => {
+      if (args.some(a => !a.startsWith('-'))) return []
+      const used = new Set(args)
+      const remainingFlags = [
+        ...(!used.has('--verbose') && !used.has('-v') ? ['--verbose'] : []),
+        ...(!used.has('--all') ? ['--all'] : []),
+      ]
+      const mainCommands = Object.entries(COMMANDS)
+        .filter(([, def]) => !def.hiddenFromHelp)
+        .map(([name]) => name)
+      const candidates =
+        args.length === 0
+          ? [...remainingFlags, ...mainCommands]
+          : remainingFlags
+      return candidates.filter(n => n.startsWith(partial.toLowerCase()))
+    },
     hiddenFromHelp: false,
   },
 
@@ -146,9 +238,100 @@ export const COMMANDS: Record<string, CommandDef> = {
 
   date: {
     description: 'Print current date and time',
+    usage: '[--utc]',
+    details: [
+      'Prints the current local date and time.',
+      'Pass --utc to display Coordinated Universal Time instead.',
+    ],
     type: 'sync',
     handler: handleDate,
+    complete: (args, partial) =>
+      args.length === 0 && '--utc'.startsWith(partial.toLowerCase())
+        ? ['--utc']
+        : [],
     hiddenFromHelp: false,
+  },
+
+  ls: {
+    description: 'List portfolio files',
+    usage: '[-a] [dir]',
+    details: [
+      'Lists the totally real files powering this portfolio.',
+      'Pass -a or -la to reveal hidden dotfiles, or pass a folder name to peek inside.',
+    ],
+    type: 'sync',
+    stream: true,
+    handler: (args, state, append) => handleLs(args, state, append),
+    complete: (args, partial) => {
+      const hasTarget = args.some(a => !a.startsWith('-'))
+      if (hasTarget) return []
+      const pool = partial.startsWith('-')
+        ? ['-a', '-la', '--all']
+        : ['node_modules/', 'unfinished_side_projects/']
+      return pool.filter(c => c.startsWith(partial.toLowerCase()))
+    },
+    hiddenFromHelp: false,
+  },
+
+  cat: {
+    description: 'Read a portfolio file',
+    usage: '<file>',
+    details: [
+      'Prints the contents of one of the files listed by ls.',
+      'Start typing a dot (cat .) to tab-complete hidden dotfiles.',
+    ],
+    type: 'sync',
+    handler: (args) => handleCat(args),
+    complete: (args, partial) => {
+      if (args.length > 0) return []
+      const pool = partial.startsWith('.') ? CAT_DOTFILES : CAT_VISIBLE_FILES
+      return pool.filter(f => f.toLowerCase().startsWith(partial.toLowerCase()))
+    },
+    hiddenFromHelp: true,
+  },
+
+  social: {
+    description: 'Show social & contact links',
+    aliases: ['links'],
+    details: [
+      'Displays clickable links for GitHub, LinkedIn, and Email.',
+      'Shortcuts: github, linkedin, email',
+    ],
+    type: 'sync',
+    handler: (): CommandResult => ({
+      lines: Object.values(SOCIALS).map(link => ({
+        type: 'output' as const,
+        content: renderSocialLink(link),
+      })),
+    }),
+    hiddenFromHelp: false,
+  },
+
+  github: {
+    description: 'GitHub profile link',
+    type: 'sync',
+    handler: (): CommandResult => ({
+      lines: [{ type: 'output', content: renderSocialLink(SOCIALS.github) }],
+    }),
+    hiddenFromHelp: true,
+  },
+
+  linkedin: {
+    description: 'LinkedIn profile link',
+    type: 'sync',
+    handler: (): CommandResult => ({
+      lines: [{ type: 'output', content: renderSocialLink(SOCIALS.linkedin) }],
+    }),
+    hiddenFromHelp: true,
+  },
+
+  email: {
+    description: 'Email address',
+    type: 'sync',
+    handler: (): CommandResult => ({
+      lines: [{ type: 'output', content: renderSocialLink(SOCIALS.email) }],
+    }),
+    hiddenFromHelp: true,
   },
 
   // ── Easter eggs ───────────────────────────────────────────────────────────
@@ -195,10 +378,10 @@ export const COMMANDS: Record<string, CommandDef> = {
   },
 
   weather: {
-    description: 'Current weather in Madison, WI',
+    description: "Weather where I'm currently based",
     details: [
       'Fetches live conditions from the OpenWeatherMap API.',
-      "Always shows Madison, WI — where I'm based.",
+      "Shows the weather where I'm currently based.",
     ],
     aliases: ['location'],
     type: 'async',
@@ -276,6 +459,27 @@ export const COMMANDS: Record<string, CommandDef> = {
     usage: '[host]',
     type: 'sync',
     handler: (args) => handlePing(args),
+    hiddenFromHelp: true,
+  },
+
+  './ship_on_friday.sh': {
+    description: 'Definitely do not run this',
+    aliases: ['ship_on_friday.sh'],
+    type: 'sync',
+    handler: handleShipOnFriday,
+    hiddenFromHelp: true,
+  },
+
+  sh: {
+    description: 'Run a shell script',
+    usage: '<script>',
+    aliases: ['bash'],
+    type: 'sync',
+    handler: (args) => handleSh(args),
+    complete: (args, partial) =>
+      args.length === 0 && 'ship_on_friday.sh'.startsWith(partial.toLowerCase())
+        ? ['ship_on_friday.sh']
+        : [],
     hiddenFromHelp: true,
   },
 }
