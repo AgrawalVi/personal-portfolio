@@ -52,16 +52,34 @@ export async function handlePrice(args: string[]): Promise<CommandResult> {
 }
 
 export async function handleDefine(args: string[]): Promise<CommandResult> {
-  const word = args[0]?.toLowerCase()
+  const word = args.join(' ').trim().toLowerCase()
   if (!word) return err('Usage: define <word>  e.g. define ephemeral')
 
-  const res = await fetch(`/api/terminal/define?word=${encodeURIComponent(word)}`)
-  const data = await res.json()
-
-  if (!res.ok) return err(data.error ?? 'Could not fetch definition.')
-
-  return out(
-    `${data.word}  (${data.partOfSpeech})`,
-    `  ${data.definition}`,
+  // Fetch directly from the browser so requests use the visitor's IP instead of
+  // Vercel's shared egress IPs, which Cloudflare on dictionaryapi.dev blocks.
+  const res = await fetch(
+    `https://api.dictionaryapi.dev/api/v2/entries/en/${encodeURIComponent(word)}`,
   )
+
+  if (res.status === 404) return err(`No definition found for "${word}".`)
+  if (res.status === 429) return err('Welp, you hit the rate limit. Try again in a minute.')
+  if (!res.ok) return err('Could not fetch definition.')
+
+  const data = await res.json()
+  const entry = Array.isArray(data) ? data[0] : undefined
+  const meaning = entry?.meanings?.[0]
+  const definition = meaning?.definitions?.[0]?.definition
+
+  if (!entry?.word || !meaning?.partOfSpeech || !definition) {
+    return err(`No definition found for "${word}".`)
+  }
+
+  const phonetic =
+    entry.phonetic ??
+    entry.phonetics?.find((p: { text?: string }) => p.text)?.text
+  const header = phonetic
+    ? `${entry.word}  ${phonetic}  (${meaning.partOfSpeech})`
+    : `${entry.word}  (${meaning.partOfSpeech})`
+
+  return out(header, `  ${definition}`)
 }
